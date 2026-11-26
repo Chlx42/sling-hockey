@@ -65,3 +65,36 @@ test('未配置服务凭据时保留游客模式', async () => {
   assert.equal(auth.enabled, false);
   assert.equal(auth.identity({ cookie: 'nw_hockey=forged' }), null);
 });
+
+test('切换账号替换会话，退出后旧 Cookie 不能继续读取身份', async t => {
+  let uid = '42';
+  const f = await fixture(t, async () => ({ ok: true, json: async () => ({ success: true, data: { uid, nickname: '同学' + uid } }) }));
+  const first = await login(f.url);
+  const oldCookie = first.headers.get('set-cookie').split(';')[0];
+  uid = '43';
+  const second = await login(f.url, { Cookie: oldCookie });
+  const newCookie = second.headers.get('set-cookie').split(';')[0];
+  assert.equal(f.auth.identity({ cookie: oldCookie }), null);
+  assert.equal(f.auth.identity({ cookie: newCookie }).uid, '43');
+  const cleared = await fetch(f.url, { method: 'DELETE', headers: { Origin: 'https://games.example.test', Cookie: newCookie } });
+  assert.equal(cleared.status, 200);
+  assert.equal(f.auth.identity({ cookie: newCookie }), null);
+});
+
+test('跨站退出不会使合法会话失效', async t => {
+  const f = await fixture(t, async () => ({ ok: true, json: async () => ({ success: true, data: { uid: '42', nickname: '甲' } }) }));
+  const first = await login(f.url);
+  const cookie = first.headers.get('set-cookie').split(';')[0];
+  const rejected = await fetch(f.url, { method: 'DELETE', headers: { Origin: 'https://evil.example.test', Cookie: cookie } });
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.headers.get('set-cookie'), null);
+  assert.equal(f.auth.identity({ cookie }).uid, '42');
+});
+
+test('上游返回无效账号资料时不创建游戏身份', async t => {
+  const f = await fixture(t, async () => ({ ok: true, json: async () => ({ success: true, data: { uid: 'forged', nickname: '甲' } }) }));
+  const rejected = await login(f.url);
+  assert.equal(rejected.status, 401);
+  assert.match(rejected.headers.get('set-cookie'), /Max-Age=0/);
+  assert.deepEqual(await (await fetch(f.url)).json(), { enabled: true, user: null });
+});
